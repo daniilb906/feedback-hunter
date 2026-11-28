@@ -1,0 +1,74 @@
+const binWidth = sampleRate / FFT_SIZE;
+  for (let x = 0; x < w; x++) {
+    const freq = xToFreq(x, w);
+    const bin = Math.min(dataArray.length - 1, Math.floor(freq / binWidth));
+    const db = dataArray[bin];
+    // Маппинг от -100 дБ до -10 дБ
+    const norm = Math.max(0, Math.min(1, (db + 100) / 90));
+    const y = h - norm * h;
+    if (x === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  // Подсветка пика на графике
+  if (peakBin !== -1 && holdFrames >= 6) {
+    const pFreq = peakBin * binWidth;
+    const px = freqToX(pFreq, w);
+    ctx.strokeStyle = '#ff3d57';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(px, 0);
+    ctx.lineTo(px, h);
+    ctx.stroke();
+  }
+}
+
+function freqToX(freq, width) {
+  const minLog = Math.log10(40);
+  const maxLog = Math.log10(16000);
+  return ((Math.log10(freq) - minLog) / (maxLog - minLog)) * width;
+}
+
+function xToFreq(x, width) {
+  const minLog = Math.log10(40);
+  const maxLog = Math.log10(16000);
+  return Math.pow(10, minLog + (x / width) * (maxLog - minLog));
+}
+
+// Анализ загруженного фото/скриншота графика АЧХ
+const imgInput = document.getElementById('imgInput');
+const photoModal = document.getElementById('photoModal');
+const photoCanvas = document.getElementById('photoCanvas');
+const pCtx = photoCanvas.getContext('2d');
+
+imgInput.onchange = (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    photoModal.style.display = 'flex';
+    photoCanvas.width = img.width;
+    photoCanvas.height = img.height;
+    pCtx.drawImage(img, 0, 0);
+  };
+  img.src = URL.createObjectURL(file);
+};
+
+photoCanvas.onclick = (e) => {
+  const rect = photoCanvas.getBoundingClientRect();
+  const relX = (e.clientX - rect.left) / rect.width;
+  // Логарифмическая шкала стандартного RTA от 20 Гц до 20000 Гц
+  const freq = Math.pow(10, Math.log10(20) + relX * (Math.log10(20000) - Math.log10(20)));
+  const guess = guessInstrument(freq);
+
+  alertBox.classList.add('active');
+  mainFreqEl.textContent = ${Math.round(freq)} Гц;
+  mainNoteEl.textContent = freqToNote(freq);
+  sourceGuessEl.textContent = По графику АЧХ: ${guess};
+  eqAdviceEl.textContent = Точка на скрине: ${Math.round(freq)} Гц (рекомендуемый узкий вырез Q: 10–14);
+  addLog(freq, guess + ' (скрин)');
+};
+</script>
+</body>
+</html>
