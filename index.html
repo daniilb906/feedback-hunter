@@ -1,4 +1,416 @@
-const binWidth = sampleRate / FFT_SIZE;
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Feedback Hunter — Детектор завязок</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --card: #181b22;
+    --border: #2a2f3a;
+    --text: #eef1f6;
+    --muted: #8b94a5;
+    --accent: #00e676;
+    --warn: #ffab00;
+    --danger: #ff3d57;
+  }
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body {
+    margin: 0; padding: 12px; background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column; gap: 12px; min-height: 100vh;
+  }
+  .header { display: flex; justify-content: space-between; align-items: center; }
+  .header h1 { font-size: 18px; margin: 0; letter-spacing: 0.5px; }
+  .badge { font-size: 11px; padding: 3px 8px; border-radius: 12px; background: #232834; color: var(--accent); border: 1px solid var(--border); }
+
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px;
+  }
+
+  .alert-box {
+    border-left: 4px solid var(--accent);
+    transition: all 0.15s ease;
+  }
+  .alert-box.active {
+    border-left-color: var(--danger);
+    background: #24161b;
+  }
+  .freq-main { font-size: 32px; font-weight: 800; line-height: 1.1; }
+  .note-sub { font-size: 14px; color: var(--warn); font-weight: 600; margin-left: 6px; }
+  .source-guess { font-size: 15px; margin-top: 6px; color: #fff; font-weight: 500; }
+  .hint-text { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+  canvas {
+    width: 100%; height: 180px; background: #090a0d;
+    border-radius: 8px; display: block; border: 1px solid var(--border);
+  }
+
+  .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  button {
+    padding: 12px; border-radius: 10px; border: none; font-size: 14px;
+    font-weight: 700; cursor: pointer; transition: 0.15s;
+  }
+  .btn-start { background: var(--accent); color: #08120c; }
+  .btn-stop { background: var(--danger); color: #fff; }
+  .btn-sec { background: #252a35; color: var(--text); border: 1px solid var(--border); }
+
+  .slider-row { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+  .slider-row label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .chip {
+    font-size: 12px; padding: 6px 10px; border-radius: 8px;
+    background: #222630; color: var(--muted); border: 1px solid var(--border);
+    cursor: pointer; user-select: none;
+  }
+  .chip.on { background: #183326; color: var(--accent); border-color: var(--accent); font-weight: 600; }
+
+  .log-list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; margin-top: 6px; }
+  .log-item {
+    display: flex; justify-content: space-between; align-items: center;
+    background: #12141a; padding: 8px 10px; border-radius: 8px; font-size: 13px;
+    border: 1px solid #222630;
+  }
+  .log-freq { font-weight: 700; color: var(--danger); }
+  .log-src { color: var(--text); font-size: 12px; }
+
+  #photoModal { display: none; flex-direction: column; gap: 8px; }
+  #photoCanvas { width: 100%; height: auto; max-height: 240px; object-fit: contain; cursor: crosshair; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>FEEDBACK HUNTER</h1>
+  <span class="badge" id="statusBadge">Ожидание</span>
+</div>
+
+<!-- Главный индикатор завязки -->
+<div class="card alert-box" id="alertBox">
+  <div style="display:flex; align-items:baseline;">
+    <span class="freq-main" id="mainFreq">— Гц</span>
+    <span class="note-sub" id="mainNote"></span>
+  </div>
+  <div class="source-guess" id="sourceGuess">Нажми «Старт микрофона» для мониторинга</div>
+  <div class="hint-text" id="eqAdvice">Анализатор ищет узкие резонансные пики (высокий Q)</div>
+</div>
+[28.11.2026 7:17] Daniil: <!-- Спектроанализатор -->
+<div class="card" style="padding:8px;">
+  <canvas id="rtaCanvas"></canvas>
+  <div style="display:flex; justify-content:space-between; font-size:10px; color:var(--muted); margin-top:4px; padding:0 4px;">
+    <span>50 Гц</span><span>200</span><span>500</span><span>1 кГц</span><span>2.5 кГц</span><span>5 кГц</span><span>10+ кГц</span>
+  </div>
+</div>
+
+<!-- Управление -->
+<div class="controls">
+  <button class="btn-start" id="toggleBtn">Старт микрофона</button>
+  <button class="btn-sec" id="clearLogBtn">Очистить лог</button>
+</div>
+
+<!-- Режим анализа фото графика мастер-АЧХ -->
+<div class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center;">
+    <span style="font-size:13px; font-weight:600;">Проверка по фото мастер-АЧХ</span>
+    <label class="chip on" style="margin:0;">
+      Загрузить скрин
+      <input type="file" id="imgInput" accept="image/*" style="display:none;">
+    </label>
+  </div>
+  <div id="photoModal" style="margin-top:8px;">
+    <div class="hint-text">Тапни пальцем прямо в торчащий пик на графике (шкала 20 Гц – 20 кГц):</div>
+    <canvas id="photoCanvas"></canvas>
+  </div>
+</div>
+
+<!-- Настройки чувствительности и сетапа -->
+<div class="card">
+  <div class="slider-row">
+    <label><span>Порог добротности (острота пика)</span><span id="promVal">14 дБ</span></label>
+    <input type="range" id="promSlider" min="6" max="26" value="14">
+  </div>
+  <div class="slider-row">
+    <label><span>Мин. громкость срабатывания</span><span id="threshVal">-55 дБ</span></label>
+    <input type="range" id="threshSlider" min="-80" max="-20" value="-55">
+  </div>
+
+  <div style="font-size:12px; color:var(--muted); margin-top:10px;">Что стоит на сцене (фильтр подсказок):</div>
+  <div class="chips" id="setupChips">
+    <div class="chip on" data-inst="vocal">Вокал</div>
+    <div class="chip on" data-inst="bass">Бас / Саб</div>
+    <div class="chip on" data-inst="guitar">Электрогитара</div>
+    <div class="chip on" data-inst="acoustic">Акустика / Пьезо</div>
+    <div class="chip on" data-inst="drums">Барабаны / Оверхеды</div>
+  </div>
+</div>
+
+<!-- История пойманных завязок -->
+<div class="card">
+  <div style="font-size:13px; font-weight:600;">Пойманные частоты (на вырез PEQ):</div>
+  <div class="log-list" id="logList">
+    <div class="hint-text">Пока чисто...</div>
+  </div>
+</div>
+
+<script>
+let audioCtx = null;
+let analyser = null;
+let micStream = null;
+let isRunning = false;
+let animId = null;
+
+const FFT_SIZE = 16384; // Высокое разрешение по частотам (~2.7 Гц на бин)
+let prominenceThreshold = 14; // Насколько дБ пик должен торчать над соседями
+let minDbThreshold = -55;
+
+// Трекер удержания частоты во времени (чтобы отсеивать короткие ноты)
+let candidateBin = -1;
+let holdFrames = 0;
+let loggedFreqs = [];
+
+const activeInstruments = new Set(['vocal', 'bass', 'guitar', 'acoustic', 'drums']);
+
+// Словарь частотных проблем по инструментам
+function guessInstrument(freq) {
+  const candidates = [];
+
+  if (freq < 95) {
+    if (activeInstruments.has('bass')) candidates.push('Бас-гитара / Сабвуфер (гул комнаты)');
+    if (activeInstruments.has('drums')) candidates.push('Бочка (резонанс пластика/саба)');
+    if (activeInstruments.has('vocal')) candidates.push('НЧ-заводка микрофона (нужен HPF 80–100 Гц)');
+  } else if (freq >= 95 && freq < 220) {
+    if (activeInstruments.has('acoustic')) candidates.push('Акустическая гитара (резонанс деки ~100–200 Гц)');
+    if (activeInstruments.has('bass')) candidates.push('Бас-гитара (основной тон / гул кабинета)');
+    if (activeInstruments.has('vocal')) candidates.push('Вокальный микрофон (близость к монитору)');
+    if (activeInstruments.has('drums')) candidates.push('Напольный том / Бочка');
+  } else if (freq >= 220 && freq < 550) {
+    if (activeInstruments.has('vocal')) candidates.push('Вокал («коробка» / отражение от сцены)');
+[28.11.2026 7:17] Daniil: if (activeInstruments.has('acoustic')) candidates.push('Акустика / Пьезо (гудение корпуса)');
+    if (activeInstruments.has('guitar')) candidates.push('Электрогитара (нижняя середина комбика)');
+    if (activeInstruments.has('drums')) candidates.push('Рабочий барабан / Альты');
+  } else if (freq >= 550 && freq < 1600) {
+    if (activeInstruments.has('vocal')) candidates.push('Вокальный микрофон (рупорный/носовой свист)');
+    if (activeInstruments.has('guitar')) candidates.push('Электрогитара (перегруз / середина)');
+    if (activeInstruments.has('acoustic')) candidates.push('Акустическая гитара (середина)');
+  } else if (freq >= 1600 && freq < 4800) {
+    if (activeInstruments.has('vocal')) candidates.push('Вокальный микрофон (классический свист в монитор/портал)');
+    if (activeInstruments.has('acoustic')) candidates.push('Пьезодатчик акустики (резкий призвук 2–4 кГц)');
+    if (activeInstruments.has('guitar')) candidates.push('Электрогитара (презенс / песок)');
+  } else if (freq >= 4800 && freq < 9500) {
+    if (activeInstruments.has('vocal')) candidates.push('Вокальный микрофон (сибилянты / ВЧ-свист)');
+    if (activeInstruments.has('drums')) candidates.push('Оверхеды / Хэт (заводка конденсаторников)');
+  } else {
+    if (activeInstruments.has('drums')) candidates.push('Оверхеды (ультравысокий свист)');
+    if (activeInstruments.has('vocal')) candidates.push('Конденсаторный/головной микрофон (воздух)');
+  }
+
+  return candidates.length ? candidates.slice(0, 2).join(' или ') : 'Общий резонанс порталов / мониторов';
+}
+
+function freqToNote(freq) {
+  const noteStrings = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+  const noteNum = 12 * (Math.log(freq / 440) / Math.log(2));
+  const rounded = Math.round(noteNum) + 69;
+  const note = noteStrings[rounded % 12];
+  const octave = Math.floor(rounded / 12) - 1;
+  return ${note}${octave};
+}
+
+// UI элементы
+const toggleBtn = document.getElementById('toggleBtn');
+const statusBadge = document.getElementById('statusBadge');
+const alertBox = document.getElementById('alertBox');
+const mainFreqEl = document.getElementById('mainFreq');
+const mainNoteEl = document.getElementById('mainNote');
+const sourceGuessEl = document.getElementById('sourceGuess');
+const eqAdviceEl = document.getElementById('eqAdvice');
+const rtaCanvas = document.getElementById('rtaCanvas');
+const ctx = rtaCanvas.getContext('2d');
+const logList = document.getElementById('logList');
+
+document.getElementById('promSlider').oninput = (e) => {
+  prominenceThreshold = Number(e.target.value);
+  document.getElementById('promVal').textContent = prominenceThreshold + ' дБ';
+};
+document.getElementById('threshSlider').oninput = (e) => {
+  minDbThreshold = Number(e.target.value);
+  document.getElementById('threshVal').textContent = minDbThreshold + ' дБ';
+};
+
+document.querySelectorAll('#setupChips .chip').forEach(chip => {
+  chip.onclick = () => {
+    const inst = chip.dataset.inst;
+    if (activeInstruments.has(inst)) {
+      activeInstruments.delete(inst);
+      chip.classList.remove('on');
+    } else {
+      activeInstruments.add(inst);
+      chip.classList.add('on');
+    }
+  };
+});
+
+document.getElementById('clearLogBtn').onclick = () => {
+  loggedFreqs = [];
+  logList.innerHTML = '<div class="hint-text">Пока чисто...</div>';
+};
+
+toggleBtn.onclick = async () => {
+  if (isRunning) {
+    stopAudio();
+  } else {
+    await startAudio();
+  }
+};
+
+async function startAudio() {
+  try {
+    // Критично для Android: отключаем АРУ и шумодав, чтобы не искажать АЧХ и не давить свист
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false
+      }
+    });
+
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const source = audioCtx.createMediaStreamSource(micStream);
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = FFT_SIZE;
+    analyser.smoothingTimeConstant = 0.65;
+
+    source.connect(analyser);
+[28.11.2026 7:17] Daniil: isRunning = true;
+    toggleBtn.textContent = 'Стоп';
+    toggleBtn.className = 'btn-stop';
+    statusBadge.textContent = Активен (${audioCtx.sampleRate} Гц);
+    sourceGuessEl.textContent = 'Слушаю зал / сцену...';
+    loop();
+  } catch (err) {
+    alert('Не удалось включить микрофон: ' + err.message + '\nУбедись, что страница открыта по HTTPS или через localhost.');
+  }
+}
+
+function stopAudio() {
+  isRunning = false;
+  if (animId) cancelAnimationFrame(animId);
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  if (audioCtx) audioCtx.close();
+  toggleBtn.textContent = 'Старт микрофона';
+  toggleBtn.className = 'btn-start';
+  statusBadge.textContent = 'Остановлен';
+  alertBox.classList.remove('active');
+}
+
+function addLog(freq, guess) {
+  const rounded = Math.round(freq);
+  // Не дублируем одну и ту же частоту (в пределах +-4%), если она уже вверху списка
+  if (loggedFreqs.some(f => Math.abs(f - rounded) / rounded < 0.04)) return;
+  loggedFreqs.unshift(rounded);
+  if (loggedFreqs.length > 15) loggedFreqs.pop();
+
+  if (logList.querySelector('.hint-text')) logList.innerHTML = '';
+
+  const item = document.createElement('div');
+  item.className = 'log-item';
+  item.innerHTML = 
+    <div>
+      <span class="log-freq">${rounded} Гц</span>
+      <span style="color:var(--muted); font-size:11px;"> (${freqToNote(rounded)})</span>
+    </div>
+    <div class="log-src">${guess}</div>
+  ;
+  logList.prepend(item);
+}
+
+function loop() {
+  if (!isRunning) return;
+  animId = requestAnimationFrame(loop);
+
+  const bufferLength = analyser.frequencyBinCount;
+  const dataArray = new Float32Array(bufferLength);
+  analyser.getFloatFrequencyData(dataArray);
+
+  const sampleRate = audioCtx.sampleRate;
+  const binWidth = sampleRate / FFT_SIZE;
+
+  // Ищем диапазон 45 Гц — 14000 Гц
+  const minBin = Math.floor(45 / binWidth);
+  const maxBin = Math.min(bufferLength - 10, Math.floor(14000 / binWidth));
+
+  let bestBin = -1;
+  let bestProminence = 0;
+
+  for (let i = minBin; i <= maxBin; i++) {
+    const val = dataArray[i];
+    if (val < minDbThreshold) continue;
+
+    // Смотрим соседей на расстоянии ~5–8 бинов (чтобы оценить именно узкий пик, а не широкий аккорд)
+    const offset = Math.max(4, Math.floor(i * 0.03));
+    if (i - offset < 0 || i + offset >= bufferLength) continue;
+
+    const leftVal = dataArray[i - offset];
+    const rightVal = dataArray[i + offset];
+    const avgSide = (leftVal + rightVal) / 2;
+    const prominence = val - avgSide;
+
+    if (prominence > prominenceThreshold && prominence > bestProminence) {
+      bestProminence = prominence;
+      bestBin = i;
+    }
+  }
+
+  // Проверка удержания пика во времени (~8-10 кадров ≈ 0.25 сек)
+  if (bestBin !== -1 && Math.abs(bestBin - candidateBin) <= 2) {
+    holdFrames++;
+  } else {
+    candidateBin = bestBin;
+    holdFrames = bestBin !== -1 ? 1 : 0;
+  }
+
+  if (holdFrames >= 8 && bestBin !== -1) {
+    const freq = bestBin * binWidth;
+    const guess = guessInstrument(freq);
+    alertBox.classList.add('active');
+    mainFreqEl.textContent = ${Math.round(freq)} Гц;
+    mainNoteEl.textContent = freqToNote(freq);
+    sourceGuessEl.textContent = Вероятно заводится: ${guess};
+    eqAdviceEl.textContent = Вырез PEQ: ${Math.round(freq)} Гц | Q: 10–16 | Глубина: -4…-8 дБ (торчит на +${Math.round(bestProminence)} дБ);
+    addLog(freq, guess);
+  } else if (holdFrames === 0) {
+    alertBox.classList.remove('active');
+  }
+
+  drawSpectrum(dataArray, sampleRate, bestBin);
+}
+
+function drawSpectrum(dataArray, sampleRate, peakBin) {
+  const w = rtaCanvas.width = rtaCanvas.clientWidth;
+  const h = rtaCanvas.height = rtaCanvas.clientHeight;
+
+  ctx.fillStyle = '#090a0d';
+  ctx.fillRect(0, 0, w, h);
+
+  // Сетка
+  ctx.strokeStyle = '#181c24';
+  ctx.lineWidth = 1;
+  [100, 250, 500, 1000, 2500, 5000, 10000].forEach(f => {
+    const x = freqToX(f, w);
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
+    ctx.stroke();
+  });
+
+  // Кривая АЧХ (логарифмическая шкала 40 Гц - 16 кГц)
+  ctx.beginPath();
+  ctx.strokeStyle = '#00e676';
+  ctx.lineWidth = 2;
+[28.11.2026 7:17] Daniil: const binWidth = sampleRate / FFT_SIZE;
   for (let x = 0; x < w; x++) {
     const freq = xToFreq(x, w);
     const bin = Math.min(dataArray.length - 1, Math.floor(freq / binWidth));
